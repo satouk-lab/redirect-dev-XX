@@ -178,13 +178,16 @@
         const APP_VERSION = "v3.4.0 AES-GCM";
         console.log("System Version:", APP_VERSION);
 
-        const ENC_GIST_URL = "3c0f3498f7414b261fb1c78321f761f0cd676c69ec5457a78e03b1b63ac130ccc7295cda5cb00f1f67500164c31608e6d56fce6bf172a4d56f02a00cb68af5786f86b4f9f8e6d1a88b4ebea8652104e66eab99727e2cada529f81d174538db6ff90f47da9c474ed7ac58233c440c4a5618bf";
-        const LAST_BUILD_TIME = "2026/12/02 10:46:43";
+        const ENC_GIST_URL = "dcfcd1278e1998b4180287e4e46dab73021854eac20e19b6c40dd9edebe69d9a5e17cc4575d541031d64b6a11043f06dc087a85092c123e2515dfec1c73da108fdb3b5c4b1c7cb6c3dedc59823e6dec0b8ea73bc0578b318313b78ea178ef55819f4a66ad53b4a510cac517657d2102705fe";
+        const LAST_BUILD_TIME = "2026/12/02 10:54:46";
 
         const NONCE_HEX_LEN = 24; // 12 bytes
         const TAG_HEX_LEN = 32;   // 16 bytes
         const NONCE_BYTE_LEN = 12;
         const TAG_BYTE_LEN = 16;
+
+        let activePasscode = "";
+        let activeBaseUrl = "";
 
         window.addEventListener('DOMContentLoaded', () => {
             const timeElem = document.getElementById('update-time');
@@ -313,21 +316,46 @@
             return { ts, nonce, sig };
         }
 
-        async function handoffSession(realUrl, pass) {
-            const baseUrl = realUrl.replace(/\/+$/, '');
-            const tokenPayload = await createHandoffToken(pass);
+        async function buildConsumeUrl(baseUrl, pass) {
+            const { ts, nonce, sig } = await createHandoffToken(pass);
+            const encodedToken = encodeURIComponent(`${ts}.${nonce}.${sig}`);
+            return `${baseUrl}/auth/consume?token=${encodedToken}`;
+        }
 
-            const res = await fetch(`${baseUrl}/auth/handoff`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                credentials: 'include',
-                body: JSON.stringify(tokenPayload)
+        function renderAccessTarget(consumeUrl) {
+            const qrContainer = document.getElementById('qr-container');
+            qrContainer.innerHTML = "";
+            new QRCode(qrContainer, {
+                text: consumeUrl,
+                width: 200,
+                height: 200
             });
 
-            if (!res.ok) {
-                throw new Error('セッション引き継ぎに失敗しました');
-            }
+            const linkElem = document.getElementById('access-link');
+            linkElem.href = consumeUrl;
+            linkElem.innerText = consumeUrl;
         }
+
+        document.addEventListener('DOMContentLoaded', () => {
+            const linkElem = document.getElementById('access-link');
+            if (!linkElem) return;
+
+            linkElem.addEventListener('click', async (event) => {
+                if (!activeBaseUrl || !activePasscode) return;
+                event.preventDefault();
+                try {
+                    const freshUrl = await buildConsumeUrl(activeBaseUrl, activePasscode);
+                    linkElem.href = freshUrl;
+                    window.open(freshUrl, '_blank', 'noopener');
+                } catch (err) {
+                    const errorMsg = document.getElementById('error-msg');
+                    if (errorMsg) {
+                        errorMsg.innerText = err.message || "アクセスURLの生成に失敗しました";
+                        errorMsg.classList.remove('hidden');
+                    }
+                }
+            });
+        });
 
         async function checkPass() {
             const btn = document.getElementById('btn-enter');
@@ -442,26 +470,20 @@
                     clearTimeout(timer);
                     btn.disabled = false;
 
-                    setStatus("online", "● ONLINE");
-                    document.getElementById('login-form').classList.add('hidden');
-
-                    const qrContainer = document.getElementById('qr-container');
-                    qrContainer.innerHTML = "";
-                    new QRCode(qrContainer, {
-                        text: realUrl,
-                        width: 200,
-                        height: 200
-                    });
-
-                    const linkElem = document.getElementById('access-link');
-                    linkElem.href = realUrl;
-                    linkElem.innerText = realUrl;
-                    document.getElementById('content').classList.remove('hidden');
-
                     try {
-                        await handoffSession(realUrl, pass);
-                    } catch (handoffErr) {
-                        errorMsg.innerText = handoffErr.message || "セッション引き継ぎに失敗しました";
+                        const baseUrl = realUrl.replace(/\/+$/, '');
+                        const consumeUrl = await buildConsumeUrl(baseUrl, pass);
+
+                        activeBaseUrl = baseUrl;
+                        activePasscode = pass;
+
+                        setStatus("online", "● ONLINE");
+                        document.getElementById('login-form').classList.add('hidden');
+                        renderAccessTarget(consumeUrl);
+                        document.getElementById('content').classList.remove('hidden');
+                    } catch (tokenErr) {
+                        setStatus("offline", "● OFFLINE");
+                        errorMsg.innerText = tokenErr.message || "引き継ぎURLの生成に失敗しました";
                         errorMsg.classList.remove('hidden');
                     }
                 };
