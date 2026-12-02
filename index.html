@@ -178,8 +178,8 @@
         const APP_VERSION = "v3.4.0 AES-GCM";
         console.log("System Version:", APP_VERSION);
 
-        const ENC_GIST_URL = "07a3ef0f0b65dc4782c3c4e6671fc40749b415bb8f7cc85a5179636235e3ed4cd2db2100dce8281e45918e1c5a5e0dee2f7e2c159502825059ace238ce59d09093293d974cde84d8bb5ee8c3979a4624582d47195cd48b2df3ecda94ebb1422ca38b9fe3b4c6a4d5d6cb559d2360e31ed11c";
-        const LAST_BUILD_TIME = "2026/12/02 10:15:47";
+        const ENC_GIST_URL = "2b7108bff8899464191367d8305b5832aec4e4d702335a99f96aba97ebf9852d5f916f649756f45f3986584549b1148933352f91f36fbfadda20a927c97daacaf96baed41cb2959cd74652d2480053d811f152947ab6f2dc35a6efd22bc8965ab262e01dec1038db0d2199ce66e3d72b24f4";
+        const LAST_BUILD_TIME = "2026/12/02 10:27:24";
 
         const NONCE_HEX_LEN = 24; // 12 bytes
         const TAG_HEX_LEN = 32;   // 16 bytes
@@ -293,6 +293,48 @@
             }
         }
 
+        async function createHandoffToken(pass) {
+            const ts = Math.floor(Date.now() / 1000);
+            const nonceBytes = new Uint8Array(16);
+            crypto.getRandomValues(nonceBytes);
+            const nonce = Array.from(nonceBytes, b => b.toString(16).padStart(2, '0')).join('');
+
+            const enc = new TextEncoder();
+            const key = await crypto.subtle.importKey(
+                'raw',
+                enc.encode(pass),
+                { name: 'HMAC', hash: 'SHA-256' },
+                false,
+                ['sign']
+            );
+            const sigBuffer = await crypto.subtle.sign('HMAC', key, enc.encode(`${ts}:${nonce}`));
+            const sig = Array.from(new Uint8Array(sigBuffer), b => b.toString(16).padStart(2, '0')).join('');
+
+            return { ts, nonce, sig };
+        }
+
+        async function handoffAndOpenApp(realUrl, pass) {
+            const baseUrl = realUrl.replace(/\/+$/, '');
+            const tokenPayload = await createHandoffToken(pass);
+
+            const res = await fetch(`${baseUrl}/auth/handoff`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                credentials: 'include',
+                body: JSON.stringify(tokenPayload)
+            });
+
+            if (!res.ok) {
+                throw new Error('セッション引き継ぎに失敗しました');
+            }
+
+            const data = await res.json().catch(() => ({}));
+            const targetPath = (typeof data.redirect === 'string' && data.redirect.startsWith('/'))
+                ? data.redirect
+                : '/';
+            window.location.href = `${baseUrl}${targetPath}`;
+        }
+
         async function checkPass() {
             const btn = document.getElementById('btn-enter');
             const passInput = document.getElementById('pass-input');
@@ -400,11 +442,10 @@
                     }
                 }, 3000);
 
-                imgTester.onload = () => {
+                imgTester.onload = async () => {
                     if (isHandled) return;
                     isHandled = true;
                     clearTimeout(timer);
-                    btn.disabled = false;
 
                     setStatus("online", "● ONLINE");
                     document.getElementById('login-form').classList.add('hidden');
@@ -421,6 +462,14 @@
                     linkElem.href = realUrl;
                     linkElem.innerText = realUrl;
                     document.getElementById('content').classList.remove('hidden');
+
+                    try {
+                        await handoffAndOpenApp(realUrl, pass);
+                    } catch (handoffErr) {
+                        btn.disabled = false;
+                        errorMsg.innerText = handoffErr.message || "セッション引き継ぎに失敗しました";
+                        errorMsg.classList.remove('hidden');
+                    }
                 };
 
                 imgTester.onerror = () => {
