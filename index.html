@@ -178,8 +178,8 @@
         const APP_VERSION = "v3.4.0 AES-GCM";
         console.log("System Version:", APP_VERSION);
 
-        const ENC_GIST_URL = "8f749ca0c738d69439e59b3b011958107e57abe7b0af3b9b3f4de5edae16564641aa1600d71e731568b9fdebdc2c6fb544f164fc010add251fe5cde13c11912e393e167e132640b19a55fa04bdcd8955c3c8d91d6f2a8e6d1ee3a49449e03537e128d58287507e61a07f8b669cb95eae825a";
-        const LAST_BUILD_TIME = "2026/12/02 10:42:07";
+        const ENC_GIST_URL = "3c0f3498f7414b261fb1c78321f761f0cd676c69ec5457a78e03b1b63ac130ccc7295cda5cb00f1f67500164c31608e6d56fce6bf172a4d56f02a00cb68af5786f86b4f9f8e6d1a88b4ebea8652104e66eab99727e2cada529f81d174538db6ff90f47da9c474ed7ac58233c440c4a5618bf";
+        const LAST_BUILD_TIME = "2026/12/02 10:46:43";
 
         const NONCE_HEX_LEN = 24; // 12 bytes
         const TAG_HEX_LEN = 32;   // 16 bytes
@@ -313,7 +313,7 @@
             return { ts, nonce, sig };
         }
 
-        async function handoffAndOpenApp(realUrl, pass) {
+        async function handoffSession(realUrl, pass) {
             const baseUrl = realUrl.replace(/\/+$/, '');
             const tokenPayload = await createHandoffToken(pass);
 
@@ -327,12 +327,6 @@
             if (!res.ok) {
                 throw new Error('セッション引き継ぎに失敗しました');
             }
-
-            const data = await res.json().catch(() => ({}));
-            const targetPath = (typeof data.redirect === 'string' && data.redirect.startsWith('/'))
-                ? data.redirect
-                : '/';
-            window.location.href = `${baseUrl}${targetPath}`;
         }
 
         async function checkPass() {
@@ -446,6 +440,7 @@
                     if (isHandled) return;
                     isHandled = true;
                     clearTimeout(timer);
+                    btn.disabled = false;
 
                     setStatus("online", "● ONLINE");
                     document.getElementById('login-form').classList.add('hidden');
@@ -464,9 +459,8 @@
                     document.getElementById('content').classList.remove('hidden');
 
                     try {
-                        await handoffAndOpenApp(realUrl, pass);
+                        await handoffSession(realUrl, pass);
                     } catch (handoffErr) {
-                        btn.disabled = false;
                         errorMsg.innerText = handoffErr.message || "セッション引き継ぎに失敗しました";
                         errorMsg.classList.remove('hidden');
                     }
