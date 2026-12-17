@@ -1,3 +1,4 @@
+﻿$html = @'
 <!DOCTYPE html>
 <html lang="ja">
 
@@ -186,6 +187,9 @@
         const NONCE_BYTE_LEN = 12;
         const TAG_BYTE_LEN = 16;
 
+        const AUTH_FAILED_MSG = "パスワードが違います。";
+        const MAINTENANCE_MSG = "現在メンテナンス中のため接続できません。";
+
         let activePasscode = "";
         let activeBaseUrl = "";
 
@@ -195,6 +199,17 @@
                 timeElem.innerText = "更新: " + LAST_BUILD_TIME + " (JST)";
             } else {
                 timeElem.innerText = "更新日時: 不明";
+            }
+
+            const passInput = document.getElementById('pass-input');
+            const btnEnter = document.getElementById('btn-enter');
+            if (passInput && btnEnter) {
+                passInput.addEventListener('keydown', (event) => {
+                    if (event.key === 'Enter' && !btnEnter.disabled) {
+                        event.preventDefault();
+                        checkPass();
+                    }
+                });
             }
         });
 
@@ -214,6 +229,16 @@
             const badge = document.getElementById('status-badge');
             badge.innerText = labelText;
             badge.className = "status-badge status-" + statusType;
+        }
+
+        function showError(message, logDetail = null) {
+            if (logDetail !== null) {
+                console.error("[Portal]", logDetail);
+            }
+            const errorMsg = document.getElementById('error-msg');
+            if (!errorMsg) return;
+            errorMsg.innerText = message;
+            errorMsg.classList.remove('hidden');
         }
 
         function hexToBytes(hex, expectedByteLen = null) {
@@ -348,11 +373,7 @@
                     linkElem.href = freshUrl;
                     window.open(freshUrl, '_blank', 'noopener');
                 } catch (err) {
-                    const errorMsg = document.getElementById('error-msg');
-                    if (errorMsg) {
-                        errorMsg.innerText = err.message || "アクセスURLの生成に失敗しました";
-                        errorMsg.classList.remove('hidden');
-                    }
+                    showError(MAINTENANCE_MSG, err);
                 }
             });
         });
@@ -367,58 +388,60 @@
             btn.disabled = true;
             errorMsg.classList.add('hidden');
 
-            const authFailedMsg = "パスワードが違うか、データが破損・改ざんされています。";
-
             try {
                 let cryptoKey;
                 try {
                     cryptoKey = await deriveAesGcmKey(pass);
-                } catch {
-                    throw new Error(authFailedMsg);
+                } catch (err) {
+                    showError(AUTH_FAILED_MSG, err);
+                    return;
                 }
 
-                // 1. ENC_GIST_URL の復号（認証成功前は外部通信しない）
+                // 1. 埋め込みデータの復号（認証成功前は外部通信しない）
                 let gistUrl = "";
                 try {
                     const packed = parsePackedGistHex(ENC_GIST_URL);
                     gistUrl = await decryptAesGcm(packed.cipherHex, packed.nonceHex, packed.tagHex, cryptoKey);
                 } catch (err) {
-                    if (err.message && err.message.startsWith("INVALID_")) {
-                        throw new Error("埋め込みデータの形式が不正です。");
+                    if (err && typeof err.message === 'string' && err.message.startsWith("INVALID_")) {
+                        showError(MAINTENANCE_MSG, err);
+                    } else {
+                        showError(AUTH_FAILED_MSG, err);
                     }
-                    throw new Error(authFailedMsg);
+                    return;
                 }
 
                 if (!isValidHttpsUrl(gistUrl)) {
-                    throw new Error("復号されたGist URLが不正です。");
+                    showError(MAINTENANCE_MSG, "Decrypted endpoint URL is invalid.");
+                    return;
                 }
 
-                // 2. Gist JSON の取得
+                // 2. 接続先情報の取得
                 let res;
                 try {
                     res = await fetch(gistUrl + "?_=" + Date.now(), { cache: "no-store" });
-                } catch {
-                    throw new Error("ネットワークエラー: Gistを取得できませんでした。");
+                } catch (err) {
+                    showError(MAINTENANCE_MSG, err);
+                    return;
                 }
 
                 if (!res.ok) {
-                    throw new Error("ネットワークエラー: Gistの応答が異常です (HTTP " + res.status + ")。");
+                    showError(MAINTENANCE_MSG, "Remote config HTTP status: " + res.status);
+                    return;
                 }
 
-                // 3. JSON パースとバージョン/フィールド検証
+                // 3. データ検証
                 let gistJson;
                 try {
                     gistJson = await res.json();
-                } catch {
-                    throw new Error("GistデータのJSON形式が不正です。");
+                } catch (err) {
+                    showError(MAINTENANCE_MSG, err);
+                    return;
                 }
 
-                if (!gistJson || typeof gistJson !== 'object') {
-                    throw new Error("GistデータのJSON形式が不正です。");
-                }
-
-                if (gistJson.ENC_VERSION !== 2) {
-                    throw new Error("未対応の暗号化バージョンです（ENC_VERSION: " + String(gistJson.ENC_VERSION ?? "不明") + "）。");
+                if (!gistJson || typeof gistJson !== 'object' || gistJson.ENC_VERSION !== 2) {
+                    showError(MAINTENANCE_MSG, "Unsupported or malformed remote payload.");
+                    return;
                 }
 
                 const { ENC_DATA, ENC_IV, ENC_TAG, updatedAt } = gistJson;
@@ -428,25 +451,28 @@
                     typeof ENC_IV !== 'string' || ENC_IV.length === 0 ||
                     typeof ENC_TAG !== 'string' || ENC_TAG.length === 0
                 ) {
-                    throw new Error("Gistデータの必須フィールド（ENC_DATA / ENC_IV / ENC_TAG）が不足または不正です。");
+                    showError(MAINTENANCE_MSG, "Missing required encrypted fields.");
+                    return;
                 }
 
-                // 4. Tunnel URL の復号（認証成功前に外部アクセスしない）
+                // 4. ターゲットURLの復号
                 let realUrl = "";
                 try {
                     realUrl = await decryptAesGcm(ENC_DATA, ENC_IV, ENC_TAG, cryptoKey);
                 } catch (err) {
-                    if (err.message && err.message.startsWith("INVALID_")) {
-                        throw new Error("Gist暗号データのHex形式または長さが不正です。");
+                    if (err && typeof err.message === 'string' && err.message.startsWith("INVALID_")) {
+                        showError(MAINTENANCE_MSG, err);
+                    } else {
+                        showError(AUTH_FAILED_MSG, err);
                     }
-                    throw new Error(authFailedMsg);
+                    return;
                 }
 
                 if (!isValidHttpsUrl(realUrl)) {
-                    throw new Error("復号されたTunnel URLの形式が不正です。");
+                    showError(MAINTENANCE_MSG, "Decrypted target URL is invalid.");
+                    return;
                 }
 
-                // 認証・復号・URL検証がすべて完了してから表示・接続確認を行う
                 if (updatedAt) {
                     document.getElementById('update-time').innerText = "更新: " + updatedAt + " (JST)";
                 }
@@ -459,8 +485,7 @@
                         isHandled = true;
                         btn.disabled = false;
                         setStatus("offline", "● OFFLINE");
-                        errorMsg.innerText = "エラー: サーバーが応答しません";
-                        errorMsg.classList.remove('hidden');
+                        showError(MAINTENANCE_MSG, "Target health check timed out.");
                     }
                 }, 10000);
 
@@ -483,8 +508,7 @@
                         document.getElementById('content').classList.remove('hidden');
                     } catch (tokenErr) {
                         setStatus("offline", "● OFFLINE");
-                        errorMsg.innerText = tokenErr.message || "引き継ぎURLの生成に失敗しました";
-                        errorMsg.classList.remove('hidden');
+                        showError(MAINTENANCE_MSG, tokenErr);
                     }
                 };
 
@@ -495,23 +519,18 @@
                     btn.disabled = false;
 
                     setStatus("offline", "● OFFLINE");
-                    errorMsg.innerText = "エラー: サーバーにアクセスできませんでした";
-                    errorMsg.classList.remove('hidden');
+                    showError(MAINTENANCE_MSG, "Target health check failed.");
                 };
 
                 const baseUrl = realUrl.replace(/\/+$/, '');
                 imgTester.src = baseUrl + "/static/favicon.ico?_=" + Date.now();
-
             } catch (e) {
+                showError(MAINTENANCE_MSG, e);
+            } finally {
                 btn.disabled = false;
-                errorMsg.innerText = e.message || authFailedMsg;
-                errorMsg.classList.remove('hidden');
             }
         }
     </script>
 </body>
 
 </html>
-
-
-
